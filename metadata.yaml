@@ -1,0 +1,6 @@
+name: astrbot_plugin_kuaishou_live
+display_name: 快手直播监控
+desc: 快手直播订阅监控、会话开关播通知与可视化管理。
+version: v0.2.0
+author: suiren0219
+astrbot_version: ">=4.29.4,<5"

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-resolved-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>快手直播订阅</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+<svg class="icon-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+  <symbol id="i-live" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="14" rx="4"/><path d="m16 10 5-3v12l-5-3M7 2l3 4 3-4M7 11h5m-5 4h3"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a7 7 0 0 1 14 0v2m0-17a4 4 0 0 1 0 8m4 9v-2a7 7 0 0 0-3-5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="m9 3-1 3-3 1-2 4 2 3 1 4 4 3 3-1 4-1 3-4-1-3-1-4-4-3-3 1Z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M4 12a8 8 0 0 0 14 6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m21 3-7 18-4-7-7-4 18-7ZM10 14 21 3"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+</defs></svg>
+<a href="#main" class="skip-link">跳至主要内容</a>
+<header class="topbar"><div class="topbar-inner">
+  <div class="brand"><span class="brand-mark"><svg class="icon"><use href="#i-live"/></svg></span><span>快手直播订阅<small>监控面板</small></span></div>
+  <nav class="top-nav" role="tablist" aria-label="主导航">
+    <button id="nav-channels" class="nav-item" data-go="channels" role="tab" aria-selected="true" aria-controls="page-channels" type="button"><svg class="icon"><use href="#i-users"/></svg><span>订阅</span></button>
+    <button id="nav-overview" class="nav-item" data-go="overview" role="tab" aria-selected="false" aria-controls="page-overview" tabindex="-1" type="button"><svg class="icon"><use href="#i-grid"/></svg><span>概览</span></button>
+    <button id="nav-settings" class="nav-item" data-go="settings" role="tab" aria-selected="false" aria-controls="page-settings" tabindex="-1" type="button"><svg class="icon"><use href="#i-settings"/></svg><span>设置</span></button>
+  </nav>
+  <div class="inline-actions top-actions"><span id="connection" class="connection" role="status">正在连接</span><button id="theme-cycle" class="icon-button" type="button" aria-label="切换外观主题" title="切换外观主题"><svg class="icon"><use href="#i-sun"/></svg></button><button id="refresh" class="icon-button" type="button" aria-label="刷新面板数据" title="刷新面板数据"><svg class="icon"><use href="#i-refresh"/></svg></button></div>
+</div></header>
+<main id="main" tabindex="-1">
+  <div id="preview-banner" class="notice" hidden><strong>界面演示</strong> 使用合成数据，不连接快手或机器人。</div>
+  <div id="global-error" class="notice notice-error" role="alert" hidden></div>
+  <div class="page-heading"><div><p class="eyebrow">ASTRBOT / KUAISHOU LIVE</p><h1 id="page-title">我的订阅</h1><p id="page-description" class="muted">查看直播状态，管理接收提醒的会话。</p></div><button class="button button-primary" id="add-top" type="button" disabled><svg class="icon"><use href="#i-plus"/></svg>添加订阅</button></div>
+  <section id="page-channels" class="page" role="tabpanel" aria-labelledby="nav-channels">
+    <div class="collection-toolbar"><label class="search-box"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" placeholder="搜索主播名称或 ID" aria-label="搜索主播名称或 ID" autocomplete="off"></label><div class="filter-group" role="group" aria-label="主播状态筛选"><button data-filter="all" aria-pressed="true" type="button">全部</button><button data-filter="live" aria-pressed="false" type="button">直播中</button><button data-filter="offline" aria-pressed="false" type="button">未开播</button><button data-filter="unknown" aria-pressed="false" type="button">未知</button><button data-filter="issues" aria-pressed="false" type="button">有异常</button></div></div>
+    <div class="collection-status"><p id="channel-results" class="muted" role="status">正在读取订阅</p><span class="muted">状态来自最近有效检测 · 每 20 秒同步面板</span></div>
+    <div id="channel-list" class="channel-grid" aria-busy="true"></div>
+    <div class="quiet-note registration-note"><svg class="icon"><use href="#i-shield"/></svg><p>首次使用通知目标，请在目标群聊或私聊发送 <code>/快手直播 订阅 &lt;主播链接&gt;</code> 完成登记。面板仅可选择已登记会话。</p></div>
+  </section>
+  <section id="page-overview" class="page" role="tabpanel" aria-labelledby="nav-overview" hidden>
+    <div class="overview-top">
+      <article id="hero" class="status-hero"><div class="hero-tags"><span class="tag" id="hero-tag">连接中</span><span class="tag">首次检测静默</span></div><h2 id="hero-title">正在读取监控状态</h2><p id="hero-description">正在获取插件运行信息。</p><div class="hero-bottom"><div><span>检查间隔</span><strong id="hero-interval">—</strong></div><div><span>最近成功检测</span><strong id="hero-last">—</strong></div><div><span>插件版本</span><strong id="version" class="mono">—</strong></div></div></article>
+      <article class="card rhythm-card"><div class="section-heading"><h2>状态确认规则</h2><svg class="icon muted"><use href="#i-clock"/></svg></div><div class="rhythm"><span class="status-dot dot-live"></span><div><strong>开播提醒</strong><p id="live-rule">等待配置</p></div><span class="tag" id="live-checks">—</span></div><div class="rhythm"><span class="status-dot dot-muted"></span><div><strong>关播提醒</strong><p id="offline-rule">等待配置</p></div><span class="tag" id="offline-checks">—</span></div><div class="quiet-note"><svg class="icon"><use href="#i-shield"/></svg><p>查询异常时保留上次有效状态，确认变化后再提醒。</p></div></article>
+    </div>
+    <div class="stats-grid" aria-label="监控统计">
+      <div class="card stat-card"><span>订阅主播<svg class="icon"><use href="#i-users"/></svg></span><strong id="count-channels">—</strong><small>同一主播可关联多个会话</small></div>
+      <div class="card stat-card"><span>正在直播<span class="status-dot dot-live"></span></span><strong id="count-live">—</strong><small>最近有效检测结果</small></div>
+      <div class="card stat-card"><span>状态未知<svg class="icon"><use href="#i-refresh"/></svg></span><strong id="count-unknown">—</strong><small>等待检测或自动重试</small></div>
+      <div class="card stat-card"><span>待送达提醒<svg class="icon"><use href="#i-send"/></svg></span><strong id="count-pending">—</strong><small>按通知目标会话计数</small></div>
+    </div>
+    <div class="overview-bottom"><article class="card"><div class="section-heading"><div><h2>最近检测</h2><p>按最近成功检测时间排序</p></div><button class="text-button" data-go="channels" type="button">全部订阅<svg class="icon"><use href="#i-arrow"/></svg></button></div><div id="recent-list" class="rows"><p class="empty">正在同步订阅</p></div></article><article class="card"><div class="section-heading"><h2>通知队列</h2><span class="tag">失败自动重试</span></div><div id="queue-list" class="rows"><p class="empty">正在读取队列</p></div></article></div>
+  </section>
+  <section id="page-settings" class="page" role="tabpanel" aria-labelledby="nav-settings" hidden>
+    <div class="settings-layout"><form id="settings-form"><fieldset id="settings-fields" disabled><article class="card"><div class="section-heading"><div><h2>检测与通知</h2><p>保存后应用至当前监控任务。</p></div><svg class="icon muted"><use href="#i-settings"/></svg></div><div class="field-pair"><label class="field">检查间隔 / 秒<input name="check_interval" id="check-interval" type="number" min="60" max="3600" step="1" required><small>60–3600 秒</small></label><label class="field">主播数量上限<input name="max_channels" id="max-channels" type="number" min="1" max="200" step="1" required><small>不能小于当前订阅数</small></label></div><div class="field-pair"><label class="field">开播确认次数<input name="live_confirmations" id="live-confirmations" type="number" min="1" max="10" step="1" required></label><label class="field">关播确认次数<input name="offline_confirmations" id="offline-confirmations" type="number" min="1" max="10" step="1" required></label></div><label class="preference-row"><span><strong>关播提醒</strong><small>确认关播后向订阅会话发送通知</small></span><input class="switch" name="notify_offline" id="notify-offline" type="checkbox"></label><label class="preference-row"><span><strong>聊天管理仅限管理员</strong><small>限制聊天中的订阅、取消与清空操作</small></span><input class="switch" name="admin_only" id="admin-only" type="checkbox"></label></article></fieldset><div class="save-bar"><p id="save-state" class="muted" role="status">等待加载配置</p><div class="inline-actions"><button id="discard-settings" class="button button-quiet" type="button" disabled>撤销更改</button><button id="save-settings" class="button button-primary" type="submit" disabled><svg class="icon"><use href="#i-check"/></svg>保存设置</button></div></div></form>
+    <aside><article class="card"><div class="section-heading"><h2>连接与凭据</h2><svg class="icon muted"><use href="#i-shield"/></svg></div><div class="preference-row"><span>快手 Cookie</span><span id="cookie-state" class="tag">—</span></div><p class="muted">在 AstrBot 插件配置页填写或删除 Cookie，此页面不读取凭据内容。</p><div class="quiet-note"><p>首次检测仅建立基线，不发送提醒。订阅数据由插件自动保存并备份。</p></div></article><article class="card appearance-card"><h2>外观</h2><div class="theme-options" role="group" aria-label="外观主题"><button type="button" data-theme-choice="system" aria-pressed="false">跟随系统</button><button type="button" data-theme-choice="light" aria-pressed="false">浅色</button><button type="button" data-theme-choice="dark" aria-pressed="true">深色</button><button type="button" data-theme-choice="amoled" aria-pressed="false">AMOLED</button></div></article></aside></div>
+  </section>
+  <footer class="page-foot"><span>快手直播订阅 · AstrBot</span><span>仅监控状态变化与通知送达</span></footer>
+</main>
+<dialog id="add-dialog" aria-labelledby="add-title"><form id="add-form"><div class="section-heading"><h2 id="add-title">添加订阅</h2><button class="icon-button" data-close="add-dialog" type="button" aria-label="关闭添加订阅"><svg class="icon"><use href="#i-close"/></svg></button></div><label class="field">主播主页、直播分享链接或 principalId<input id="add-target" type="text" maxlength="4096" required autocomplete="off" placeholder="粘贴主播链接或分享文案"></label><label class="field">接收提醒的会话<select id="add-session" required></select></label><p id="add-hint" class="muted">仅可选择已从聊天登记的会话。首次检测静默建立基线。</p><p id="add-error" class="inline-error" role="alert" hidden></p><div class="dialog-actions"><button class="button button-quiet" data-close="add-dialog" type="button">取消</button><button class="button button-primary" id="add-submit" type="submit">保存订阅</button></div></form></dialog>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">取消这条订阅？</h2><p id="confirm-copy"></p><p class="muted">仅移除所选会话，同时撤销该会话的待发送提醒。</p><div class="dialog-actions"><button class="button button-quiet" data-close="confirm-dialog" type="button">保留订阅</button><button id="confirm-remove" class="button button-danger" type="button">确认取消</button></div></dialog>
+<div id="toast-region" class="toast-region" aria-live="polite"></div>
+</body>
+</html>

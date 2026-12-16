@@ -1,0 +1,44 @@
+{
+  "check_interval": {
+    "description": "监控轮询间隔（秒，最低 60）",
+    "type": "int",
+    "default": 120
+  },
+  "live_confirmations": {
+    "description": "连续确认开播次数",
+    "type": "int",
+    "default": 2
+  },
+  "offline_confirmations": {
+    "description": "连续确认关播次数",
+    "type": "int",
+    "default": 3
+  },
+  "request_timeout": {
+    "description": "单次请求超时（秒）",
+    "type": "int",
+    "default": 15
+  },
+  "kuaishou_cookie": {
+    "description": "快手网页 Cookie（可选；只填入可信 AstrBot 实例，不要发送到聊天或提交仓库）",
+    "type": "string",
+    "default": "",
+    "secret": true,
+    "obvious_hint": true
+  },
+  "admin_only": {
+    "description": "仅 AstrBot 管理员可管理订阅和清空当前会话数据（查询和列表不受此项限制）",
+    "type": "bool",
+    "default": true
+  },
+  "notify_offline": {
+    "description": "发送关播通知",
+    "type": "bool",
+    "default": true
+  },
+  "max_channels": {
+    "description": "整个插件最多监控的主播数",
+    "type": "int",
+    "default": 30
+  }
+}
