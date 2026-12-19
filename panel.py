@@ -6,7 +6,7 @@ import secrets
 import time
 from urllib.parse import urlsplit
 
-from .kuaishou import InvalidInput, UnknownStatus
+from .kuaishou import InvalidInput, KuaishouClient, UnknownStatus
 from .monitor import UID_PATTERN, _invalid_constant, _unique_object, valid_session
 
 LIMITS = {
@@ -16,12 +16,20 @@ LIMITS = {
     "max_channels": (1, 200),
 }
 BOOLEANS = {"notify_offline", "admin_only"}
-MAX_BODY = 12 * 1024
+MAX_BODY = 20 * 1024
 
 
 class PanelAPI:
     GET_ROUTES = ("status",)
-    POST_ROUTES = ("subscribe", "remove", "query", "settings")
+    POST_ROUTES = (
+        "subscribe",
+        "subscribe_many",
+        "remove",
+        "query",
+        "settings",
+        "account",
+        "follows",
+    )
 
     def __init__(self, plugin, web_api=None):
         if web_api is None:
@@ -48,6 +56,17 @@ class PanelAPI:
             "revision": revision,
             "cookie_configured": bool(service.client.cookie),
             "can_save": callable(getattr(self.plugin.settings, "save_config", None)),
+        }
+
+    def account_public(self) -> dict:
+        service = self.plugin.service
+        account = service.account or {}
+        return {
+            "configured": bool(service.client.cookie),
+            "can_bind": callable(getattr(self.plugin.settings, "save_config", None)),
+            "uid": account.get("uid", ""),
+            "name": account.get("name", ""),
+            "checked_at": account.get("checked_at", 0),
         }
 
     def response(self, data: dict, status: int = 200):
@@ -99,8 +118,9 @@ class PanelAPI:
                     {
                         **snapshot,
                         "settings": self.public_settings(),
+                        "account": self.account_public(),
                         "csrf": self.tokens[username],
-                        "version": "0.2.0",
+                        "version": "0.3.0",
                     }
                 )
             except Exception:
@@ -153,6 +173,13 @@ class PanelAPI:
             return self.response(
                 {"ok": True, "uid": channel.uid, "added": added, "unknown": bool(problem)}
             )
+        if endpoint == "subscribe_many":
+            if set(data) != {"uids", "session"}:
+                raise ValueError
+            session = self.text(data, "session", 650)
+            if not valid_session(session):
+                raise ValueError
+            return self.response(await service.panel_subscribe_many(data["uids"], session))
         if endpoint == "remove":
             if set(data) != {"uid", "session"}:
                 raise ValueError
@@ -177,6 +204,86 @@ class PanelAPI:
             )
         if endpoint == "settings":
             return await self.save_settings(data)
+        if endpoint == "account":
+            return await self.account_action(data)
+        if endpoint == "follows":
+            if not set(data) <= {"refresh"}:
+                raise ValueError
+            refresh = data.get("refresh", False)
+            if type(refresh) is not bool:
+                raise ValueError
+            try:
+                result = await service.panel_follows(refresh)
+            except UnknownStatus:
+                message = "无法读取关注列表：Cookie 可能已失效或接口受限，请重新绑定或稍后重试"
+                return self.response({"error": message}, 422)
+            return self.response({"ok": True, **result})
+        raise ValueError
+
+    async def account_action(self, data: dict):
+        service = self.plugin.service
+        action = data.get("action")
+        if action == "bind":
+            if set(data) != {"action", "cookie"}:
+                raise ValueError
+            cookie = self.text(data, "cookie", 16384)
+            config = self.plugin.settings
+            save = getattr(config, "save_config", None)
+            if not callable(save):
+                raise RuntimeError("配置存储不可用")
+            try:
+                probe = KuaishouClient(cookie, timeout=service.client.timeout)
+            except InvalidInput:
+                return self.response({"error": "Cookie 格式不正确，请粘贴单行网页 Cookie"}, 400)
+            try:
+                await probe.start()
+                info = await probe.account_info()
+            except UnknownStatus:
+                return self.response(
+                    {"error": "快手账号校验失败：Cookie 无效、登录已失效或接口受限，未保存"}, 422
+                )
+            finally:
+                await probe.close()
+            async with service.lock:
+                service._ready()
+                before = config.get("kuaishou_cookie", "")
+                try:
+                    config.update({"kuaishou_cookie": cookie})
+                    save()
+                except Exception:
+                    config.update({"kuaishou_cookie": before})
+                    raise RuntimeError("配置保存失败") from None
+                service.apply_cookie(cookie)
+                service.account = {"uid": info.uid, "name": info.name, "checked_at": time.time()}
+                return self.response({"ok": True, "account": self.account_public()})
+        if action == "unbind":
+            if set(data) != {"action"}:
+                raise ValueError
+            config = self.plugin.settings
+            save = getattr(config, "save_config", None)
+            if not callable(save):
+                raise RuntimeError("配置存储不可用")
+            async with service.lock:
+                service._ready()
+                before = config.get("kuaishou_cookie", "")
+                try:
+                    config.update({"kuaishou_cookie": ""})
+                    save()
+                except Exception:
+                    config.update({"kuaishou_cookie": before})
+                    raise RuntimeError("配置保存失败") from None
+                service.apply_cookie("")
+                return self.response({"ok": True, "account": self.account_public()})
+        if action == "refresh":
+            if set(data) != {"action"}:
+                raise ValueError
+            try:
+                await service.refresh_account()
+            except UnknownStatus:
+                return self.response(
+                    {"error": "无法校验快手账号：Cookie 可能已失效或接口受限"}, 422
+                )
+            return self.response({"ok": True, "account": self.account_public()})
         raise ValueError
 
     async def save_settings(self, data: dict):

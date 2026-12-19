@@ -51,8 +51,8 @@ def validate(files: dict[str, bytes]) -> None:
     if schema["kuaishou_cookie"].get("secret") is not True:
         raise ValueError("Cookie 必须启用界面遮罩")
     metadata = files["metadata.yaml"].decode("utf-8")
-    if not re.search(r"^version:\s*v0\.2\.0\s*$", metadata, re.M):
-        raise ValueError("版本不是 v0.2.0")
+    if not re.search(r"^version:\s*v0\.3\.0\s*$", metadata, re.M):
+        raise ValueError("版本不是 v0.3.0")
     page = files["views/dashboard/index.html"].decode("utf-8")
     script = files["views/dashboard/app.js"].decode("utf-8")
     if not re.search(r'<script\s+type="module"\s+src="\./app\.js"', page):

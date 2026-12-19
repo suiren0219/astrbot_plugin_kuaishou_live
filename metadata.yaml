@@ -1,13 +1,14 @@
 name: astrbot_plugin_kuaishou_live
 display_name: 快手直播监控
-desc: 快手直播订阅监控、会话开关播通知与可视化管理。
-version: v0.2.0
+desc: 快手直播订阅监控、会话开关播通知、账号关注筛选与可视化管理。
+version: v0.3.0
 author: suiren0219
 repo: https://github.com/suiren0219/astrbot_plugin_kuaishou_live
-short_desc: 快手主播开关播提醒，支持会话订阅和 WebUI 状态管理。
+short_desc: 快手主播开关播提醒，支持绑定账号筛选关注、会话订阅和 WebUI 管理。
 category: integration
 tags:
   - 快手
   - 直播监控
   - 订阅通知
+  - 关注筛选
 astrbot_version: ">=4.29.4,<5"

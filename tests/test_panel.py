@@ -37,6 +37,7 @@ def panel_fixture(plugin_modules, tmp_path):
     store.save()
     client = AsyncMock()
     client.cookie = "synthetic-cookie-do-not-return"
+    client.timeout = 15
     client.resolve.side_effect = lambda text: plugin_modules.kuaishou.Target("", "", text)
     client.check.return_value = plugin_modules.monitor.Snapshot("bob", True, "主播", "标题")
     sender = AsyncMock(return_value=True)
@@ -301,5 +302,152 @@ def test_success_and_error_responses_disable_caching(panel_fixture):
         assert code == 503
         assert all(headers["Cache-Control"] == "no-store" for headers in f.response_headers)
         assert all(headers["X-Content-Type-Options"] == "nosniff" for headers in f.response_headers)
+
+    asyncio.run(run())
+
+
+def test_account_bind_saves_validated_cookie_and_never_returns_it(
+    panel_fixture, plugin_modules, monkeypatch
+):
+    async def run():
+        f = panel_fixture
+        ks = plugin_modules.kuaishou
+        f.plugin.settings["kuaishou_cookie"] = ""
+        f.service.client.cookie = ""
+        seen = []
+
+        async def fake_account(self):
+            seen.append(self.cookie)
+            return ks.AccountInfo("me01", "我的快手")
+
+        monkeypatch.setattr(ks.KuaishouClient, "account_info", fake_account)
+        data, code = await post(
+            f, "account", {"action": "bind", "cookie": "  synthetic-new-cookie  "}
+        )
+        assert code == 200
+        assert data["account"]["configured"] is True
+        assert data["account"]["uid"] == "me01" and data["account"]["name"] == "我的快手"
+        assert "synthetic-new-cookie" not in json.dumps(data)
+        assert seen == ["synthetic-new-cookie"]
+        assert f.plugin.settings.saved[-1]["kuaishou_cookie"] == "synthetic-new-cookie"
+        assert f.service.client.cookie == "synthetic-new-cookie"
+        assert f.service.account["uid"] == "me01"
+        status, code = await f.panel.dispatch("GET", "status")
+        assert code == 200 and status["account"]["name"] == "我的快手"
+        assert status["version"] == "0.3.0"
+        assert "synthetic-new-cookie" not in json.dumps(status)
+
+    asyncio.run(run())
+
+
+def test_account_bind_failure_or_invalid_format_not_saved(
+    panel_fixture, plugin_modules, monkeypatch
+):
+    async def run():
+        f = panel_fixture
+        ks = plugin_modules.kuaishou
+        before = dict(f.plugin.settings)
+
+        async def expired(self):
+            raise ks.UnknownStatus("expired synthetic-cookie-do-not-return")
+
+        monkeypatch.setattr(ks.KuaishouClient, "account_info", expired)
+        data, code = await post(f, "account", {"action": "bind", "cookie": "bad-cookie-value"})
+        assert code == 422 and "bad-cookie-value" not in json.dumps(data)
+        assert "synthetic-cookie" not in json.dumps(data)
+        assert not f.plugin.settings.saved and dict(f.plugin.settings) == before
+        assert f.service.client.cookie == "synthetic-cookie-do-not-return"
+        data, code = await post(f, "account", {"action": "bind", "cookie": "line1\r\nInjected: x"})
+        assert code == 400 and "Injected" not in json.dumps(data)
+        assert not f.plugin.settings.saved
+        for body in (
+            {"action": "bind"},
+            {"action": "bind", "cookie": "x", "extra": 1},
+            {"action": "other"},
+            {"action": "bind", "cookie": ""},
+        ):
+            _, code = await post(f, "account", body)
+            assert code == 400
+
+    asyncio.run(run())
+
+
+def test_account_unbind_clears_cookie_and_config_failure_rolls_back(panel_fixture):
+    async def run():
+        f = panel_fixture
+        f.service.account = {"uid": "me01", "name": "我", "checked_at": 1}
+        f.service.follow_cache = (1.0, {"items": []})
+        data, code = await post(f, "account", {"action": "unbind"})
+        assert code == 200 and data["account"]["configured"] is False
+        assert f.plugin.settings.saved[-1]["kuaishou_cookie"] == ""
+        assert f.service.client.cookie == ""
+        assert f.service.account is None and f.service.follow_cache is None
+        f.plugin.settings.fail = True
+        _, code = await post(f, "account", {"action": "unbind"})
+        assert code == 409 and f.plugin.settings["kuaishou_cookie"] == ""
+        assert f.service.client.cookie == ""
+
+    asyncio.run(run())
+
+
+def test_account_refresh_and_follows_endpoint(panel_fixture, plugin_modules):
+    async def run():
+        f = panel_fixture
+        ks = plugin_modules.kuaishou
+        f.service.client.fetch_follows = AsyncMock(
+            return_value={
+                "account": {"uid": "me01", "name": "我"},
+                "items": [
+                    {"uid": "alice", "name": "A", "live": True, "title": "直播"},
+                    {"uid": "bob", "name": "B", "live": False, "title": ""},
+                ],
+                "total": 2,
+                "live": 1,
+                "partial": False,
+                "warning": "",
+            }
+        )
+        data, code = await post(f, "follows", {"refresh": True})
+        assert code == 200 and data["ok"] is True and data["total"] == 2
+        by_uid = {item["uid"]: item for item in data["items"]}
+        assert by_uid["alice"]["monitored"] is True
+        assert by_uid["alice"]["sessions"] == [SESSION]
+        assert by_uid["bob"]["monitored"] is False
+        assert data["account"]["name"] == "我"
+        assert f.service.client.fetch_follows.await_count == 1
+        assert "synthetic-cookie" not in json.dumps(data)
+        _, code = await post(f, "follows", {})
+        assert code == 200 and f.service.client.fetch_follows.await_count == 1
+        await post(f, "follows", {"refresh": False})
+        assert f.service.client.fetch_follows.await_count == 1
+        await post(f, "follows", {"refresh": True})
+        assert f.service.client.fetch_follows.await_count == 2
+        for body in ({"refresh": "yes"}, {"extra": 1}):
+            _, code = await post(f, "follows", body)
+            assert code == 400
+        f.service.client.fetch_follows.side_effect = ks.UnknownStatus("synthetic-cookie")
+        f.service.follow_cache = None
+        data, code = await post(f, "follows", {"refresh": True})
+        assert code == 422 and "synthetic-cookie" not in json.dumps(data)
+
+    asyncio.run(run())
+
+
+def test_subscribe_many_endpoint(panel_fixture, plugin_modules):
+    async def run():
+        f = panel_fixture
+        m = plugin_modules.monitor
+        f.service.client.check.side_effect = lambda uid: m.Snapshot(uid, False, "主播")
+        data, code = await post(f, "subscribe_many", {"uids": ["bob", "carol"], "session": SESSION})
+        assert code == 200 and data["added"] == ["bob", "carol"]
+        assert "carol" in f.service.store.channels
+        for body in (
+            {"uids": ["dave"], "session": OTHER},
+            {"uids": [], "session": SESSION},
+            {"uids": "bob", "session": SESSION},
+            {"uids": ["bob"], "session": SESSION, "extra": 1},
+        ):
+            _, code = await post(f, "subscribe_many", body)
+            assert code == 400
 
     asyncio.run(run())

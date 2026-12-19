@@ -48,6 +48,13 @@ class MonitorService:
         self.last_request = 0.0
         self.cache: dict[str, tuple[float, Snapshot]] = {}
         self.query_errors: dict[str, tuple[float, str]] = {}
+        self.account: dict | None = None
+        self.follow_cache: tuple[float, dict] | None = None
+
+    def apply_cookie(self, cookie: str) -> None:
+        self.client.cookie = cookie
+        self.account = None
+        self.follow_cache = None
 
     def _save(self) -> None:
         try:
@@ -101,6 +108,8 @@ class MonitorService:
                     self.store.release()
                     self.cache.clear()
                     self.query_errors.clear()
+                    self.account = None
+                    self.follow_cache = None
 
     async def _pace(self) -> None:
         delay = self.last_request + 1 - time.monotonic()
@@ -131,6 +140,98 @@ class MonitorService:
             while len(mapping) > 200:
                 del mapping[next(iter(mapping))]
         return snapshot
+
+    async def refresh_account(self) -> dict:
+        async with self.lock:
+            self._ready()
+            if not self.client.cookie:
+                raise UnknownStatus("尚未配置快手 Cookie")
+            await self._pace()
+            info = await self.client.account_info()
+            self.account = {"uid": info.uid, "name": info.name, "checked_at": time.time()}
+            return dict(self.account)
+
+    async def panel_follows(self, refresh: bool = False) -> dict:
+        async with self.lock:
+            self._ready()
+            if not self.client.cookie:
+                raise UnknownStatus("尚未配置快手 Cookie")
+            now = time.time()
+            cached = self.follow_cache
+            if refresh or not cached or now - cached[0] >= 60:
+                await self._pace()
+                result = await self.client.fetch_follows()
+                account = result.get("account") if isinstance(result.get("account"), dict) else {}
+                self.account = {
+                    "uid": str(account.get("uid") or ""),
+                    "name": str(account.get("name") or ""),
+                    "checked_at": time.time(),
+                }
+                self.follow_cache = (
+                    time.time(),
+                    {key: value for key, value in result.items() if key != "account"},
+                )
+            data = self.follow_cache[1]
+            items = []
+            for item in data.get("items", []):
+                channel = self.store.channels.get(item["uid"])
+                items.append(
+                    {
+                        **item,
+                        "monitored": channel is not None,
+                        "sessions": list(channel.sessions) if channel else [],
+                    }
+                )
+            return {**data, "items": items, "account": dict(self.account or {})}
+
+    async def panel_subscribe_many(self, uids: object, session: str) -> dict:
+        if not isinstance(uids, list) or not 1 <= len(uids) <= 20:
+            raise ValueError("请选择 1–20 位主播")
+        if not valid_session(session):
+            raise ValueError("会话标识无效")
+        unique: list[str] = []
+        for uid in uids:
+            if not isinstance(uid, str) or not UID_PATTERN.fullmatch(uid):
+                raise ValueError("主播标识无效")
+            if uid not in unique:
+                unique.append(uid)
+        async with self.lock:
+            self._ready()
+            if not any(session in c.sessions for c in self.store.channels.values()):
+                raise ValueError("请先在目标会话用聊天指令订阅一位主播，再从管理页选择该会话")
+            added: list[str] = []
+            existing: list[str] = []
+            unknown: list[str] = []
+            errors: list[dict] = []
+            for uid in unique:
+                channel = self.store.channels.get(uid)
+                if channel is not None and session in channel.sessions:
+                    existing.append(uid)
+                    continue
+                if channel is None and len(self.store.channels) >= self.max_channels:
+                    errors.append({"uid": uid, "error": f"已达监控上限 {self.max_channels}"})
+                    continue
+                self.store.subscribe(uid, session)
+                channel = self.store.channels[uid]
+                added.append(uid)
+                if channel.stable is None:
+                    try:
+                        snapshot = await self._request(uid)
+                        observe(
+                            channel, snapshot, time.time(), self.live_checks, self.offline_checks
+                        )
+                    except UnknownStatus:
+                        unknown.append(uid)
+                        mark_failure(channel, time.time(), self.interval)
+            if added:
+                self._save()
+            return {
+                "ok": True,
+                "added": added,
+                "existing": existing,
+                "unknown": unknown,
+                "errors": errors,
+            }
 
     async def panel_snapshot(self) -> dict:
         async with self.lock:

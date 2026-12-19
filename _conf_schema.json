@@ -20,7 +20,7 @@
     "default": 15
   },
   "kuaishou_cookie": {
-    "description": "快手网页 Cookie（可选；只填入可信 AstrBot 实例，不要发送到聊天或提交仓库）",
+    "description": "快手网页 Cookie（可选；可在面板「关注筛选」页校验并绑定，也可在此填写；只用于可信 AstrBot 实例，不要发送到聊天或提交仓库）",
     "type": "string",
     "default": "",
     "secret": true,

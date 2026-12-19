@@ -174,7 +174,18 @@ def test_web_api_registration_and_shutdown_responses(main_module):
         prefix = f"/{main_module.PLUGIN_NAME}/"
         assert set(routes) == {
             (prefix + "status", "GET"),
-            *((prefix + name, "POST") for name in ("subscribe", "remove", "query", "settings")),
+            *(
+                (prefix + name, "POST")
+                for name in (
+                    "subscribe",
+                    "subscribe_many",
+                    "remove",
+                    "query",
+                    "settings",
+                    "account",
+                    "follows",
+                )
+            ),
         }
         for handler in routes.values():
             data, code, headers = await handler()
