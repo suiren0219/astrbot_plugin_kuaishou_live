@@ -11,9 +11,10 @@ const otherSession = 'test:GroupMessage:2';
 const unsafeName = '<img src=x onerror=alert(1)>';
 const clone = value => JSON.parse(JSON.stringify(value));
 const initial = () => ({
-  running: true, paused: false, version: '0.2.0', csrf: 'fixture-token',
+  running: true, paused: false, version: '0.3.0', csrf: 'fixture-token',
   counts: { channels: 2, live: 1, unknown: 1, pending: 0 },
   sessions: [session], queue: [],
+  account: { configured: false, can_bind: true, uid: '', name: '', checked_at: 0 },
   settings: { check_interval: 120, live_confirmations: 2, offline_confirmations: 3, max_channels: 30, notify_offline: true, admin_only: true, cookie_configured: true, can_save: true, revision: 'original' },
   channels: [
     { uid: 'alice', name: '林间电台', live: true, unknown: false, sessions: [session], last_success: 1700000000, failures: 0, pending: 0 },
@@ -62,6 +63,34 @@ async function boot({ data = initial(), missingBridge = false, isolated = false,
         if (endpoint === 'query') return { live: true, title: '<script>unsafe</script>' };
         if (endpoint === 'settings') { current.settings = { ...current.settings, ...body, revision: 'saved' }; return { ok: true, settings: clone(current.settings) }; }
         if (endpoint === 'subscribe') return { ok: true, added: true, unknown: true };
+        if (endpoint === 'account') {
+          if (body.action === 'bind') current.account = { configured: true, can_bind: true, uid: 'me01', name: '我的快手', checked_at: 1700000000 };
+          if (body.action === 'unbind') current.account = { configured: false, can_bind: true, uid: '', name: '', checked_at: 0 };
+          if (body.action === 'refresh') current.account = { ...current.account, checked_at: 1700000100 };
+          return { ok: true, account: clone(current.account) };
+        }
+        if (endpoint === 'follows') {
+          const items = [
+            { uid: 'alice', name: '林间电台', live: true, title: '今晚直播' },
+            { uid: 'carol', name: unsafeName, live: true, title: '<b>unsafe</b>' },
+            { uid: 'dave', name: '慢生活', live: false, title: '' },
+          ].map(item => {
+            const c = current.channels.find(c => c.uid === item.uid);
+            return { ...item, monitored: Boolean(c), sessions: c ? [...c.sessions] : [] };
+          });
+          return { ok: true, items, total: items.length, live: 2, partial: false, warning: '', account: clone(current.account) };
+        }
+        if (endpoint === 'subscribe_many') {
+          const added = [], existing = [];
+          for (const uid of body.uids) {
+            let c = current.channels.find(c => c.uid === uid);
+            if (c && c.sessions.includes(body.session)) { existing.push(uid); continue; }
+            if (!c) { c = { uid, name: uid, live: true, unknown: false, sessions: [], last_success: 0, failures: 0, pending: 0 }; current.channels.push(c); }
+            c.sessions.push(body.session); added.push(uid);
+          }
+          current.counts.channels = current.channels.length;
+          return { ok: true, added, existing, unknown: [], errors: [] };
+        }
         if (endpoint === 'remove') {
           current.channels.forEach(c => { if (c.uid === body.uid) c.sessions = c.sessions.filter(s => s !== body.session); });
           current.channels = current.channels.filter(c => c.sessions.length);
@@ -105,8 +134,9 @@ async function scenario(name, options, run) {
 
 (async () => {
   await scenario('核心 DOM 唯一，默认订阅页与隔离宿主导航', { isolated: true }, async f => {
-    for (const id of ['nav-channels', 'nav-overview', 'nav-settings', 'channel-list', 'add-dialog', 'confirm-dialog', 'settings-form', 'global-error', 'toast-region']) assert.equal(f.w.document.querySelectorAll(`#${id}`).length, 1, `${id} 必须唯一`);
+    for (const id of ['nav-channels', 'nav-discover', 'nav-overview', 'nav-settings', 'channel-list', 'add-dialog', 'confirm-dialog', 'unbind-dialog', 'account-form', 'follow-list', 'settings-form', 'global-error', 'toast-region']) assert.equal(f.w.document.querySelectorAll(`#${id}`).length, 1, `${id} 必须唯一`);
     assert.equal(f.$('#page-channels').hidden, false, '默认应展示订阅页');
+    assert.equal(f.$('#page-discover').hidden, true);
     assert.equal(f.$('#page-overview').hidden, true);
     assert.equal(f.$('#page-settings').hidden, true);
     assert.equal(f.$('#nav-channels').getAttribute('aria-selected'), 'true');
@@ -114,6 +144,9 @@ async function scenario(name, options, run) {
     f.$('#nav-settings').click();
     assert.equal(f.$('#page-settings').hidden, false);
     assert.equal(f.$('#page-channels').hidden, true);
+    f.$('#nav-discover').click();
+    assert.equal(f.$('#page-discover').hidden, false);
+    assert.equal(f.$('#page-settings').hidden, true);
     f.$('#nav-channels').click();
     assert.equal(f.$('#page-channels').hidden, false);
   });
@@ -310,6 +343,106 @@ async function scenario(name, options, run) {
     assert.equal(queryButton(f, 'alice').disabled, false);
   });
 
+  await scenario('关注筛选未绑定状态引导绑定并禁用读取', {}, async f => {
+    f.$('#nav-discover').click();
+    assert.equal(f.$('#account-state').textContent, '未绑定');
+    assert.equal(f.$('#account-form').hidden, false);
+    assert.equal(f.$('#account-bound').hidden, true);
+    assert.ok(f.$('#follows-refresh').disabled);
+    assert.ok(f.$('#follow-subscribe-selected').disabled);
+    assert.equal(f.$('#follow-subscribe-selected').textContent, '订阅所选 (0)');
+    assert.ok(f.$('#follows-status').textContent.includes('绑定'));
+    assert.equal(f.calls.length, 0);
+    assert.equal(f.w.document.querySelector('[name="kuaishou_cookie"]'), null);
+  });
+
+  await scenario('绑定账号后自动读取关注并筛选批量订阅', {}, async f => {
+    f.$('#nav-discover').click();
+    edit(f, '#account-cookie', 'synthetic-cookie-input');
+    submit(f, '#account-form'); await tick();
+    assert.deepEqual(posts(f, 'account')[0].body, { action: 'bind', cookie: 'synthetic-cookie-input', csrf: 'fixture-token' });
+    assert.equal(f.$('#account-cookie').value, '');
+    assert.equal(f.$('#account-state').textContent, '已绑定');
+    assert.equal(f.$('#account-name').textContent, '我的快手');
+    assert.equal(f.$('#account-bound').hidden, false);
+    assert.equal(f.$('#account-form').hidden, true);
+    assert.equal(posts(f, 'follows').length, 1);
+    assert.equal(posts(f, 'follows')[0].body.refresh, true);
+    const list = f.$('#follow-list');
+    assert.ok(list.textContent.includes('林间电台'));
+    assert.ok(list.textContent.includes(unsafeName));
+    assert.equal(list.querySelector('img, script, b'), null);
+    assert.ok(f.$('#follows-summary').textContent.includes('共 3 位关注'));
+    f.$('[data-follow-filter="live"]').click();
+    assert.equal(list.querySelectorAll('.follow-item').length, 2);
+    edit(f, '#follow-search', 'img');
+    assert.equal(list.querySelectorAll('.follow-item').length, 1);
+    assert.ok(list.textContent.includes(unsafeName));
+    assert.equal(list.querySelector('img, script'), null);
+    edit(f, '#follow-search', '');
+    f.$('[data-follow-filter="unmonitored"]').click();
+    assert.equal(list.querySelectorAll('.follow-item').length, 2);
+    const selectAll = f.$('#follow-select-all');
+    selectAll.checked = true; selectAll.dispatchEvent(new f.w.Event('change', { bubbles: true })); await tick();
+    assert.equal(f.$('#follow-subscribe-selected').textContent, '订阅所选 (2)');
+    f.$('#follow-subscribe-selected').click(); await tick();
+    const batch = posts(f, 'subscribe_many')[0];
+    assert.deepEqual(batch.body, { uids: ['carol', 'dave'], session, csrf: 'fixture-token' });
+    assert.ok(toastText(f).includes('已订阅 2 位主播'));
+    assert.equal(f.$('#follow-subscribe-selected').textContent, '订阅所选 (0)');
+    assert.ok(card(f, 'carol'));
+  });
+
+  const bound = initial();
+  bound.account = { configured: true, can_bind: true, uid: 'me01', name: '我的快手', checked_at: 1700000000 };
+  await scenario('已绑定账号读取关注、单条订阅、刷新与解除绑定', { data: bound }, async f => {
+    f.$('#nav-discover').click(); await tick();
+    assert.equal(posts(f, 'follows').length, 1);
+    assert.equal(posts(f, 'follows')[0].body.refresh, false);
+    assert.ok(f.$('#account-meta').textContent.includes('me01'));
+    assert.equal(f.$('#account-form').hidden, true);
+    const rows = [...f.w.document.querySelectorAll('.follow-item')];
+    const alice = rows.find(el => el.textContent.includes('林间电台'));
+    assert.ok(alice.querySelector('button').disabled && alice.querySelector('button').textContent === '已订阅');
+    const dave = rows.find(el => el.textContent.includes('慢生活'));
+    dave.querySelector('button').click(); await tick();
+    assert.deepEqual(posts(f, 'subscribe').map(c => c.body), [{ target: 'dave', session, csrf: 'fixture-token' }]);
+    const beforeRefresh = posts(f, 'follows').length;
+    f.$('#follows-refresh').click(); await tick();
+    assert.ok(posts(f, 'follows').length > beforeRefresh);
+    assert.equal(posts(f, 'follows').slice(-1)[0].body.refresh, true);
+    f.$('#account-unbind').click();
+    assert.ok(f.$('#unbind-dialog').open);
+    f.$('#confirm-unbind').click(); await tick();
+    assert.deepEqual(posts(f, 'account').map(c => c.body.action).slice(-1), ['unbind']);
+    assert.equal(f.$('#unbind-dialog').open, false);
+    assert.equal(f.$('#account-state').textContent, '未绑定');
+    assert.equal(f.$('#account-form').hidden, false);
+    assert.ok(f.$('#follows-status').textContent.includes('绑定'));
+  });
+
+  const pausedBound = initial();
+  pausedBound.paused = true;
+  pausedBound.account = { configured: true, can_bind: true, uid: 'me01', name: '我的快手', checked_at: 1700000000 };
+  await scenario('暂停时禁止账号与关注订阅操作', { data: pausedBound }, async f => {
+    f.$('#nav-discover').click(); await tick();
+    assert.equal(posts(f, 'follows').length, 0);
+    assert.ok(f.$('#account-bind').disabled); assert.ok(f.$('#account-refresh').disabled);
+    assert.ok(f.$('#account-unbind').disabled); assert.ok(f.$('#follows-refresh').disabled);
+    assert.ok(f.$('#follow-session').disabled); assert.ok(f.$('#follow-subscribe-selected').disabled);
+  });
+
+  const noSave = initial();
+  noSave.account = { configured: false, can_bind: false, uid: '', name: '', checked_at: 0 };
+  await scenario('配置只读时禁用账号绑定并提示原生配置页', { data: noSave }, async f => {
+    f.$('#nav-discover').click();
+    assert.ok(f.$('#account-bind').disabled); assert.ok(f.$('#account-cookie').disabled);
+    assert.equal(f.$('#account-hint').hidden, false);
+    assert.ok(f.$('#account-hint').textContent.includes('AstrBot'));
+    submit(f, '#account-form'); await tick();
+    assert.equal(posts(f, 'account').length, 0);
+  });
+
   for (const host of ['127.0.0.1', 'localhost']) {
     await scenario(`${host} 顶层 demo 使用合成数据并隔离宿主写入`, { url: `http://${host}:18762/?demo=1` }, async f => {
       assert.equal(f.$('#preview-banner').hidden, false); assert.ok(f.$('#preview-banner').textContent.includes('合成数据'));
@@ -334,6 +467,24 @@ async function scenario(name, options, run) {
       assert.ok(f.$('#add-top').disabled); assert.equal(cards(f).length, 0);
     });
   }
+
+  await scenario('demo 关注筛选使用合成账号与数据', { url: 'http://127.0.0.1:18762/?demo=1' }, async f => {
+    f.$('#nav-discover').click();
+    edit(f, '#account-cookie', 'demo-cookie');
+    submit(f, '#account-form'); await tick();
+    assert.equal(f.$('#account-state').textContent, '已绑定');
+    assert.equal(f.$('#account-name').textContent, '演示账号');
+    assert.ok(f.$('#follow-list').textContent.includes('山顶放映厅'));
+    assert.equal(f.$('#follow-list').querySelector('img, script'), null);
+    f.$('[data-follow-filter="unmonitored"]').click();
+    const rows = [...f.w.document.querySelectorAll('.follow-item')];
+    assert.equal(rows.length, 2);
+    const check = rows[0].querySelector('.follow-check');
+    check.checked = true; check.dispatchEvent(new f.w.Event('change', { bubbles: true })); await tick();
+    f.$('#follow-subscribe-selected').click(); await tick();
+    assert.ok(toastText(f).includes('已订阅 1 位主播'));
+    assert.equal(f.calls.length, 0); assert.equal(f.reads.length, 0);
+  });
 
   console.log(`DOM 交互回归：${passed} 通过，${failed} 失败（jsdom 与模拟桥接；不包含浏览器渲染或 AstrBot 实际加载）`);
   if (failed) process.exitCode = 1;

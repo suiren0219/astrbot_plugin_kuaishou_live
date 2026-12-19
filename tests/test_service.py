@@ -155,3 +155,71 @@ def test_lifecycle_stops_task_and_closes_client(plugin_modules, tmp_path):
         service.client.close.assert_awaited_once()
 
     asyncio.run(run())
+
+
+def test_panel_follows_caches_and_marks_monitored(plugin_modules, tmp_path):
+    async def run():
+        service = make_service(plugin_modules, tmp_path)
+        service.client.cookie = "synthetic-cookie"
+        service.client.fetch_follows = AsyncMock(
+            return_value={
+                "account": {"uid": "me01", "name": "我"},
+                "items": [
+                    {"uid": "alice", "name": "A", "live": True, "title": ""},
+                    {"uid": "bob", "name": "B", "live": False, "title": ""},
+                ],
+                "total": 2,
+                "live": 1,
+                "partial": False,
+                "warning": "",
+            }
+        )
+        service.store.subscribe("alice", "test:GroupMessage:1")
+        first = await service.panel_follows()
+        assert first["account"]["uid"] == "me01" and first["account"]["name"] == "我"
+        assert first["items"][0]["monitored"] is True
+        assert first["items"][0]["sessions"] == ["test:GroupMessage:1"]
+        assert first["items"][1]["monitored"] is False and first["items"][1]["sessions"] == []
+        await service.panel_follows()
+        assert service.client.fetch_follows.await_count == 1
+        await service.panel_follows(refresh=True)
+        assert service.client.fetch_follows.await_count == 2
+        service.apply_cookie("")
+        assert service.account is None and service.follow_cache is None
+
+    asyncio.run(run())
+
+
+def test_panel_subscribe_many_adds_and_respects_limits(plugin_modules, tmp_path):
+    async def run():
+        m = plugin_modules.monitor
+        service = make_service(plugin_modules, tmp_path)
+        service.client.check.side_effect = lambda uid: m.Snapshot(uid, False, "主播")
+        service.store.subscribe("alice", "test:GroupMessage:1")
+        result = await service.panel_subscribe_many(["bob", "carol", "bob"], "test:GroupMessage:1")
+        assert result["added"] == ["bob", "carol"] and result["existing"] == []
+        assert result["errors"] == [] and result["unknown"] == []
+        assert "carol" in service.store.channels
+        again = await service.panel_subscribe_many(["alice", "bob"], "test:GroupMessage:1")
+        assert again["added"] == [] and again["existing"] == ["alice", "bob"]
+        with pytest.raises(ValueError):
+            await service.panel_subscribe_many(["dave"], "test:GroupMessage:2")
+        with pytest.raises(ValueError):
+            await service.panel_subscribe_many([], "test:GroupMessage:1")
+        with pytest.raises(ValueError):
+            await service.panel_subscribe_many(["bad uid"], "test:GroupMessage:1")
+        with pytest.raises(ValueError):
+            await service.panel_subscribe_many(["a"] * 21, "test:GroupMessage:1")
+        service.max_channels = 4
+        limited = await service.panel_subscribe_many(["dave", "erin"], "test:GroupMessage:1")
+        assert limited["added"] == ["dave"] and limited["errors"][0]["uid"] == "erin"
+        service.max_channels = 10
+        service.client.check.side_effect = plugin_modules.kuaishou.UnknownStatus("受限")
+        service.cache.clear()
+        unknown = await service.panel_subscribe_many(["frank"], "test:GroupMessage:1")
+        assert unknown["added"] == ["frank"] and unknown["unknown"] == ["frank"]
+        loaded = m.Store(service.store.path)
+        loaded.load()
+        assert loaded.channels["frank"].sessions == ["test:GroupMessage:1"]
+
+    asyncio.run(run())

@@ -180,3 +180,196 @@ def test_check_untrusted_redirect_is_unknown_not_offline(plugin_modules):
             await client.check("alice")
 
     asyncio.run(run())
+
+
+def test_account_info_and_follow_parsing(plugin_modules):
+    ks = plugin_modules.kuaishou
+    info = ks.parse_account_info(
+        {"data": {"ownerInfo": {"id": "3xme", "name": "我的快手", "kwaiId": "demo"}}}
+    )
+    assert info.uid == "3xme" and info.name == "我的快手"
+    for payload in (
+        {},
+        {"data": {}},
+        {"data": {"ownerInfo": {"id": "", "name": "空"}}},
+        {"data": {"ownerInfo": {"id": "bad id!", "name": "非法"}}},
+    ):
+        with pytest.raises(ks.UnknownStatus):
+            ks.parse_account_info(payload)
+    items, cursor = ks.parse_follow_page(
+        {
+            "data": {
+                "list": [
+                    {
+                        "author": {"id": "alice", "name": "主播A", "description": "简介"},
+                        "liveStream": {"id": "s1", "poster": "poster", "caption": "直播标题"},
+                    },
+                    {"author": {"id": "bad id!", "name": "无效"}},
+                    {"author": {"id": "bob", "name": "主播B", "description": "简介B"}},
+                    {"author": {"id": "alice", "name": "重复"}},
+                    {"id": "carol", "name": "主播C"},
+                ],
+                "pcursor": "next-page",
+            }
+        }
+    )
+    assert [item["uid"] for item in items] == ["alice", "bob", "carol"]
+    assert items[0]["live"] is True and items[0]["title"] == "直播标题"
+    assert items[1]["live"] is False and items[1]["title"] == "简介B"
+    assert items[2]["uid"] == "carol" and items[2]["name"] == "主播C"
+    assert cursor == "next-page"
+    empty, cursor = ks.parse_follow_page({"data": {"list": [], "pcursor": 123}})
+    assert empty == [] and cursor == "no_more"
+    with pytest.raises(ks.UnknownStatus):
+        ks.parse_follow_page({"data": {"pcursor": "no_more"}})
+
+
+def test_fetch_follows_merges_living_and_paginates(plugin_modules):
+    ks = plugin_modules.kuaishou
+
+    async def run():
+        client = ks.KuaishouClient("synthetic-cookie")
+        calls = []
+
+        async def post(url, payload):
+            calls.append((url, payload, client.cookie))
+            assert payload == {}
+            return url, json.dumps({"data": {"ownerInfo": {"id": "me01", "name": "我的账号"}}})
+
+        async def get(url, *, authenticated=False):
+            assert authenticated is True and client.cookie == "synthetic-cookie"
+            if url.endswith("/live_api/follow/living"):
+                return url, json.dumps(
+                    {
+                        "data": {
+                            "list": [
+                                {
+                                    "author": {"id": "bob", "name": "B"},
+                                    "liveStream": {
+                                        "id": "live1",
+                                        "poster": "p",
+                                        "caption": "正在直播",
+                                    },
+                                }
+                            ]
+                        }
+                    }
+                )
+            calls.append((url, None, client.cookie))
+            if url.endswith("pcursor="):
+                return url, json.dumps(
+                    {
+                        "data": {
+                            "list": [
+                                {"author": {"id": "alice", "name": "A"}},
+                                {"author": {"id": "bob", "name": "B"}},
+                            ],
+                            "pcursor": "page2",
+                        }
+                    }
+                )
+            assert url.endswith("pcursor=page2")
+            return url, json.dumps(
+                {
+                    "data": {
+                        "list": [
+                            {"author": {"id": "carol", "name": "C"}},
+                            {"author": {"id": "bob", "name": "重复"}},
+                        ],
+                        "pcursor": "no_more",
+                    }
+                }
+            )
+
+        client._post_json = post
+        client._get = get
+        info = await client.account_info()
+        assert info.uid == "me01" and info.name == "我的账号"
+        assert calls[0][0].endswith("/live_api/baseuser/userinfo")
+        result = await client.fetch_follows()
+        assert result["total"] == 3 and result["live"] == 1
+        assert result["partial"] is False and result["warning"] == ""
+        assert result["account"] == {"uid": "me01", "name": "我的账号"}
+        by_uid = {item["uid"]: item for item in result["items"]}
+        assert by_uid["bob"]["live"] is True and by_uid["bob"]["title"] == "正在直播"
+        assert by_uid["alice"]["live"] is False and by_uid["carol"]["live"] is False
+        assert result["items"][0]["uid"] == "bob"
+
+    asyncio.run(run())
+
+
+def test_fetch_follows_rejects_expired_cookie_and_partial_fallback(plugin_modules):
+    ks = plugin_modules.kuaishou
+
+    async def run():
+        client = ks.KuaishouClient("synthetic-cookie")
+
+        async def post(url, _payload):
+            return url, json.dumps(
+                {
+                    "data": {
+                        "ownerInfo": {},
+                        "kshellBalance": {"error_msg": "当前登录失效，请重新登录"},
+                    }
+                }
+            )
+
+        client._post_json = post
+        with pytest.raises(ks.UnknownStatus):
+            await client.fetch_follows()
+
+        async def ok_post(url, _payload):
+            return url, json.dumps({"data": {"ownerInfo": {"id": "me01", "name": "我"}}})
+
+        async def get(url, *, authenticated=False):
+            assert authenticated is True
+            if "follow/living" in url:
+                raise ks.UnknownStatus("直播关注接口受限")
+            return url, json.dumps(
+                {
+                    "data": {
+                        "list": [
+                            {"author": {"id": "alice", "name": "A"}},
+                            {
+                                "author": {"id": "bob", "name": "B"},
+                                "liveStream": {"id": "s1", "poster": "p"},
+                            },
+                        ],
+                        "pcursor": "no_more",
+                    }
+                }
+            )
+
+        client._post_json = ok_post
+        client._get = get
+        result = await client.fetch_follows()
+        assert result["total"] == 2
+        assert "直播中的关注读取失败" in result["warning"]
+        by_uid = {item["uid"]: item for item in result["items"]}
+        assert by_uid["bob"]["live"] is True and by_uid["alice"]["live"] is False
+
+        async def fail_get(_url, *, authenticated=False):
+            raise ks.UnknownStatus("受限")
+
+        client._get = fail_get
+        with pytest.raises(ks.UnknownStatus):
+            await client.fetch_follows()
+
+    asyncio.run(run())
+
+
+def test_post_json_refuses_non_live_host_with_cookie(plugin_modules):
+    ks = plugin_modules.kuaishou
+
+    async def run():
+        client = ks.KuaishouClient("synthetic-cookie")
+        try:
+            with pytest.raises(ks.UnknownStatus):
+                await client._post_json("https://www.kuaishou.com/live_api/baseuser/userinfo", {})
+            with pytest.raises(ks.InvalidInput):
+                await client._post_json("https://evil.example/collect", {})
+            assert client.cookie == "synthetic-cookie"
+        finally:
+            await client.close()
+
+    asyncio.run(run())

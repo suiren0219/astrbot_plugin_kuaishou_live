@@ -7,7 +7,7 @@ import json
 import re
 import socket
 from dataclasses import dataclass
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 import aiohttp
 
@@ -17,6 +17,8 @@ BASE = "https://live.kuaishou.com"
 ALLOWED_DOMAINS = ("kuaishou.com", "gifshow.com", "chenzhongtech.com", "kspkg.com")
 ID_PATTERN = UID_PATTERN
 MAX_BODY = 2 * 1024 * 1024
+MAX_FOLLOW_PAGES = 10
+MAX_FOLLOW_ITEMS = 500
 
 
 class InvalidInput(ValueError):
@@ -32,6 +34,80 @@ class Target:
     input_url: str
     resolved_url: str
     principal_id: str
+
+
+@dataclass(frozen=True)
+class AccountInfo:
+    uid: str
+    name: str
+
+
+def _json_object(body: str, label: str) -> dict:
+    try:
+        payload = json.loads(body)
+    except ValueError as exc:
+        raise UnknownStatus(f"{label}返回了非 JSON 页面，可能触发访问验证") from exc
+    if not isinstance(payload, dict):
+        raise UnknownStatus(f"{label}返回格式不正确")
+    return payload
+
+
+def parse_account_info(payload: object) -> AccountInfo:
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        raise UnknownStatus("快手账号接口返回格式不正确")
+    info = payload["data"].get("ownerInfo")
+    if not isinstance(info, dict):
+        raise UnknownStatus("快手账号未登录或 Cookie 已失效")
+    uid = _text(info.get("id"), 80)
+    if not ID_PATTERN.fullmatch(uid):
+        raise UnknownStatus("快手账号未登录或 Cookie 已失效")
+    name = _text(info.get("name") or info.get("userName"), 80) or uid
+    return AccountInfo(uid=uid, name=name)
+
+
+def parse_follow_item(item: object, live: bool | None = None) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    author = item.get("author") if isinstance(item.get("author"), dict) else item
+    uid = _text(author.get("id"), 80)
+    if not uid or not ID_PATTERN.fullmatch(uid):
+        return None
+    name = _text(author.get("name") or author.get("userName"), 80) or uid
+    stream = item.get("liveStream") if isinstance(item.get("liveStream"), dict) else {}
+    title = _text(stream.get("caption") or stream.get("liveTitle") or item.get("title"), 120)
+    if not title:
+        title = _text(author.get("description"), 80)
+    if live is None:
+        flag = item.get("isLiving")
+        if flag is None:
+            flag = stream.get("isLiving")
+        live = (
+            flag is True
+            or flag == 1
+            or str(flag).lower() == "true"
+            or bool(stream.get("id") and stream.get("poster"))
+        )
+    return {"uid": uid, "name": name, "live": bool(live), "title": title}
+
+
+def parse_follow_page(payload: object, live: bool | None = None) -> tuple[list[dict], str]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        raise UnknownStatus("快手关注接口返回格式不正确")
+    data = payload["data"]
+    raw_list = data.get("list")
+    if not isinstance(raw_list, list):
+        raise UnknownStatus("快手关注接口缺少列表")
+    items = []
+    seen: set[str] = set()
+    for raw in raw_list:
+        parsed = parse_follow_item(raw, live)
+        if parsed and parsed["uid"] not in seen:
+            seen.add(parsed["uid"])
+            items.append(parsed)
+    cursor = data.get("pcursor")
+    if not isinstance(cursor, str) or len(cursor) > 300 or re.search(r"[\x00-\x1f\x7f]", cursor):
+        cursor = "no_more"
+    return items, cursor
 
 
 def trusted_url(value: str) -> str:
@@ -242,6 +318,101 @@ class KuaishouClient:
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             raise UnknownStatus("快手请求超时或网络连接失败") from exc
         raise UnknownStatus("分享链接跳转次数过多")
+
+    async def _post_json(self, url: str, payload: dict) -> tuple[str, str]:
+        await self.start()
+        assert self.session is not None
+        target = trusted_url(url)
+        if urlsplit(target).hostname != "live.kuaishou.com":
+            raise UnknownStatus("带凭据的状态请求禁止发送到其他站点")
+        headers = {"Referer": BASE + "/"}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        try:
+            async with self.session.post(
+                target, json=payload, headers=headers, allow_redirects=False
+            ) as response:
+                if response.status in (301, 302, 303, 307, 308):
+                    raise UnknownStatus("带凭据的状态请求发生跳转，已停止跟随")
+                if response.status != 200:
+                    raise UnknownStatus(f"快手请求返回 HTTP {response.status}")
+                chunks = []
+                size = 0
+                async for chunk in response.content.iter_chunked(65536):
+                    size += len(chunk)
+                    if size > MAX_BODY:
+                        raise UnknownStatus("快手响应过大，已停止读取")
+                    chunks.append(chunk)
+                return target, b"".join(chunks).decode("utf-8", errors="replace")
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            raise UnknownStatus("快手请求超时或网络连接失败") from exc
+
+    async def account_info(self) -> AccountInfo:
+        if not self.cookie:
+            raise UnknownStatus("尚未配置快手 Cookie")
+        _, body = await self._post_json(f"{BASE}/live_api/baseuser/userinfo", {})
+        return parse_account_info(_json_object(body, "快手账号接口"))
+
+    async def fetch_follows(self) -> dict:
+        if not self.cookie:
+            raise UnknownStatus("尚未配置快手 Cookie")
+        account = await self.account_info()
+        warnings: list[str] = []
+        living_ok = False
+        living: dict[str, dict] = {}
+        try:
+            _, body = await self._get(f"{BASE}/live_api/follow/living", authenticated=True)
+            items, _ = parse_follow_page(_json_object(body, "快手关注直播接口"), live=True)
+            living_ok = True
+            for item in items:
+                living[item["uid"]] = item
+        except (UnknownStatus, InvalidInput):
+            warnings.append("直播中的关注读取失败")
+        all_items: dict[str, dict] = {}
+        all_ok = False
+        partial = False
+        cursor = ""
+        seen_cursors: set[str] = set()
+        for _page in range(MAX_FOLLOW_PAGES):
+            query = urlencode({"pcursor": cursor})
+            try:
+                _, body = await self._get(f"{BASE}/live_api/follow/all?{query}", authenticated=True)
+                items, cursor = parse_follow_page(_json_object(body, "快手关注列表接口"))
+            except (UnknownStatus, InvalidInput):
+                warnings.append("全部关注列表读取不完整")
+                break
+            all_ok = True
+            for item in items:
+                if item["uid"] in all_items:
+                    continue
+                if len(all_items) >= MAX_FOLLOW_ITEMS:
+                    partial = True
+                    break
+                all_items[item["uid"]] = item
+            if partial or len(all_items) >= MAX_FOLLOW_ITEMS:
+                if cursor not in ("", "no_more"):
+                    partial = True
+                break
+            if not items or cursor in ("", "no_more") or cursor in seen_cursors:
+                break
+            seen_cursors.add(cursor)
+        if all_ok and cursor not in ("", "no_more"):
+            partial = True
+        if not living_ok and not all_ok:
+            raise UnknownStatus("快手关注列表读取失败，可能 Cookie 已失效或接口受限")
+        merged = {**all_items, **living}
+        if living_ok:
+            for uid, item in merged.items():
+                item["live"] = uid in living
+        ordered = sorted(merged.values(), key=lambda item: (not item["live"], item["name"].lower()))
+        return {
+            "account": {"uid": account.uid, "name": account.name},
+            "items": ordered,
+            "total": len(ordered),
+            "live": sum(1 for item in ordered if item["live"]),
+            "partial": partial,
+            "warning": "；".join(warnings),
+        }
 
     async def resolve(self, text: str) -> Target:
         value = input_value(text)
